@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulasi Benturan 3D - Bentuk Manusia & Benda Acak</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #1a1a2e; font-family: sans-serif; }
+    #ui {
+      position: absolute; top: 20px; left: 20px; z-index: 10;
+      display: flex; flex-wrap: wrap; gap: 10px; max-width: 90%;
+    }
+    button {
+      padding: 10px 16px; font-size: 13px; font-weight: bold; cursor: pointer;
+      border: none; border-radius: 8px; background: #e94560; color: white;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.3); transition: 0.2s;
+    }
+    button:hover { background: #ff5c77; transform: translateY(-2px); }
+    button.secondary { background: #0f3460; }
+    button.secondary:hover { background: #164884; }
+    button.human { background: #11998e; }
+    button.human:hover { background: #17b8aa; }
+    button.ragdoll { background: #d97706; }
+    button.ragdoll:hover { background: #f59e0b; }
+    #info {
+      position: absolute; bottom: 20px; left: 20px; color: #ccc;
+      font-size: 13px; pointer-events: none;
+    }
+    #loading {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      color: #4ecca3; font-size: 16px; font-weight: bold; text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">Memuat mesin 3D & fisika manusia...</div>
+  <div id="ui" style="display:none;">
+    <button id="btnShake">🎲 Kocok Semua!</button>
+    <button id="btnAdd" class="secondary">➕ Benda Acak</button>
+    <button id="btnHuman" class="human">🧍 Manusia (Manekin Kaku)</button>
+    <button id="btnRagdoll" class="ragdoll">🤸 Manusia (Ragdoll Lemas)</button>
+  </div>
+  <div id="info" style="display:none;">Klik & geser layar untuk memutar kamera • Scroll untuk zoom</div>
+
+  <script>
+    function loadScript(url) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('Gagal memuat: ' + url));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function initApp() {
+      try {
+        const hostCdnjs = 'cdnjs' + '.' + 'cloudflare.com';
+        const hostJsdelivr = 'cdn' + '.' + 'jsdelivr.net';
+        const cdnBase = ['https:/', hostCdnjs, 'ajax', 'libs'].join('/');
+        const jsdelivrBase = ['https:/', hostJsdelivr, 'npm'].join('/');
+
+        await loadScript(cdnBase + '/three.js/r128/three.min.js');
+        await loadScript(jsdelivrBase + '/three@0.128.0/examples/js/controls/OrbitControls.js');
+        await loadScript(cdnBase + '/cannon.js/0.6.2/cannon.min.js');
+
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('ui').style.display = 'flex';
+        document.getElementById('info').style.display = 'block';
+
+        startSimulation();
+      } catch (err) {
+        document.getElementById('loading').innerText = 'Error jaringan: ' + err.message;
+        console.error(err);
+      }
+    }
+
+    function startSimulation() {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x16213e);
+
+      const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+      camera.position.set(0, 12, 19);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      const controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+
+      scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+      dirLight.position.set(10, 20, 10);
+      dirLight.castShadow = true;
+      scene.add(dirLight);
+
+      // SETUP PHYSICS WORLD
+      const world = new CANNON.World();
+      world.gravity.set(0, -9.82, 0);
+      world.broadphase = new CANNON.SAPBroadphase(world);
+      world.solver.iterations = 20;
+      world.solver.tolerance = 0.001;
+
+      const defaultMat = new CANNON.Material('default');
+      const contactMat = new CANNON.ContactMaterial(defaultMat, defaultMat, {
+        friction: 0.4,
+        restitution: 0.4,
+        contactEquationStiffness: 1e8,
+        contactEquationRelaxation: 3
+      });
+      world.addContactMaterial(contactMat);
+
+      function createWall(width, height, depth, x, y, z, visible = false) {
+        const body = new CANNON.Body({
+          mass: 0,
+          material: defaultMat,
+          shape: new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2))
+        });
+        body.position.set(x, y, z);
+        world.addBody(body);
+
+        if (visible) {
+          const mesh = new THREE.Mesh(
+            new THREE.BoxGeometry(width, height, depth),
+            new THREE.MeshStandardMaterial({ color: 0x0f3460, roughness: 0.8 })
+          );
+          mesh.position.set(x, y, z);
+          mesh.receiveShadow = true;
+          scene.add(mesh);
+        }
+      }
+
+      const boxSize = 11;
+      const wallHeight = 9;
+      createWall(boxSize, 0.5, boxSize, 0, -0.25, 0, true);
+      createWall(boxSize, wallHeight, 0.5, 0, wallHeight / 2, -boxSize / 2);
+      createWall(boxSize, wallHeight, 0.5, 0, wallHeight / 2, boxSize / 2);
+      createWall(0.5, wallHeight, boxSize, -boxSize / 2, wallHeight / 2, 0);
+      createWall(0.5, wallHeight, boxSize, boxSize / 2, wallHeight / 2, 0);
+
+      const cageLine = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(boxSize, wallHeight, boxSize)),
+        new THREE.LineBasicMaterial({ color: 0x4ecca3, transparent: true, opacity: 0.4 })
+      );
+      cageLine.position.y = wallHeight / 2;
+      scene.add(cageLine);
+
+      const objectsToUpdate = [];
+      const colors = [0xe94560, 0x4ecca3, 0xffd369, 0x3fc1c9, 0xfc5185, 0xa8d8ea];
+
+      function attachCylinderBody(body, radiusTop, radiusBottom, height, segments) {
+        const cylShape = new CANNON.Cylinder(radiusTop, radiusBottom, height, segments);
+        const q = new CANNON.Quaternion();
+        q.setFromAxisAngle(new CANNON.Vec3(1, 0, 0), -Math.PI / 2);
+        body.addShape(cylShape, new CANNON.Vec3(0, 0, 0), q);
+      }
+
+      // 1. BENDA GEOMETRIS ACAK
+      function spawnRandomShape(x, y, z) {
+        const type = Math.floor(Math.random() * 3);
+        const color = colors[Math.floor(Math.random() * colors.length)];
+        const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.4 });
+
+        let mesh;
+        const size = 0.7 + Math.random() * 0.35;
+        const body = new CANNON.Body({
+          mass: 1,
+          material: defaultMat,
+          position: new CANNON.Vec3(x, y, z)
+        });
+
+        if (type === 0) {
+          mesh = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), mat);
+          body.addShape(new CANNON.Box(new CANNON.Vec3(size / 2, size / 2, size / 2)));
+        } else if (type === 1) {
+          const r = size * 0.55;
+          mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 24), mat);
+          body.addShape(new CANNON.Sphere(r));
+        } else {
+          const r = size * 0.45;
+          const h = size * 1.1;
+          mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 20), mat);
+          attachCylinderBody(body, r, r, h, 20);
+          body.addShape(new CANNON.Sphere(r * 0.92), new CANNON.Vec3(0, (h / 2) - r * 0.85, 0));
+          body.addShape(new CANNON.Sphere(r * 0.92), new CANNON.Vec3(0, -(h / 2) + r * 0.85, 0));
+        }
+
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+
+        body.quaternion.setFromEuler(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+        world.addBody(body);
+        objectsToUpdate.push({ mesh, body });
+      }
+
+      // 2. BENTUK MANUSIA KAKU (COMPOUND COLLIDER)
+      function spawnRigidHuman(x, y, z) {
+        const group = new THREE.Group();
+        const body = new CANNON.Body({
+          mass: 2.5,
+          material: defaultMat,
+          position: new CANNON.Vec3(x, y, z)
+        });
+
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xffcc99, roughness: 0.5 });
+        const shirtMat = new THREE.MeshStandardMaterial({ color: 0x11998e, roughness: 0.5 });
+        const pantsMat = new THREE.MeshStandardMaterial({ color: 0x2b2e4a, roughness: 0.6 });
+
+        function addPart(w, h, d, ox, oy, oz, mat, isSphere = false) {
+          let partMesh, partShape;
+          if (isSphere) {
+            partMesh = new THREE.Mesh(new THREE.SphereGeometry(w, 20, 20), mat);
+            partShape = new CANNON.Sphere(w);
+          } else {
+            partMesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            partShape = new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2));
+          }
+          partMesh.position.set(ox, oy, oz);
+          partMesh.castShadow = true;
+          partMesh.receiveShadow = true;
+          group.add(partMesh);
+
+          // Pasang setiap anggota tubuh ke dalam 1 collider gabungan
+          body.addShape(partShape, new CANNON.Vec3(ox, oy, oz));
+        }
+
+        // Susun anatomi tubuh manusia (Offset dari pusat badan)
+        addPart(0.32, 0, 0, 0, 0.95, 0, skinMat, true);     // Kepala
+        addPart(0.75, 0.95, 0.38, 0, 0.15, 0, shirtMat);    // Badan / Dada
+        addPart(0.24, 0.85, 0.24, -0.55, 0.15, 0, skinMat); // Lengan Kiri
+        addPart(0.24, 0.85, 0.24, 0.55, 0.15, 0, skinMat);  // Lengan Kanan
+        addPart(0.28, 0.95, 0.28, -0.22, -0.82, 0, pantsMat);// Kaki Kiri
+        addPart(0.28, 0.95, 0.28, 0.22, -0.82, 0, pantsMat); // Kaki Kanan
+
+        scene.add(group);
+        body.quaternion.setFromEuler(Math.random() * 2, Math.random() * 2, Math.random() * 2);
+        world.addBody(body);
+        objectsToUpdate.push({ mesh: group, body });
+      }
+
+      // 3. BENTUK MANUSIA RAGDOLL (ANGGOTA TUBUH BERSENDI LEMAS)
+      function spawnRagdollHuman(x, y, z) {
+        const skinMat = new THREE.MeshStandardMaterial({ color: 0xffd1a4 });
+        const shirtMat = new THREE.MeshStandardMaterial({ color: 0xd97706 });
+        const pantsMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
+
+        function createLimb(w, h, d, px, py, pz, mass, mat, isSphere = false) {
+          let mesh, shape;
+          if (isSphere) {
+            mesh = new THREE.Mesh(new THREE.SphereGeometry(w, 16, 16), mat);
+            shape = new CANNON.Sphere(w);
+          } else {
+            mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            shape = new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2));
+          }
+          mesh.castShadow = true;
+          scene.add(mesh);
+
+          const body = new CANNON.Body({
+            mass,
+            material: defaultMat,
+            shape,
+            position: new CANNON.Vec3(px, py, pz),
+            linearDamping: 0.1,
+            angularDamping: 0.2
+          });
+          world.addBody(body);
+          objectsToUpdate.push({ mesh, body });
+          return body;
+        }
+
+        // Buat bagian tubuh terpisah
+        const torso = createLimb(0.72, 0.9, 0.35, x, y, z, 1.5, shirtMat);
+        const head  = createLimb(0.30, 0, 0, x, y + 0.85, z, 0.5, skinMat, true);
+        const armL  = createLimb(0.22, 0.8, 0.22, x - 0.55, y + 0.05, z, 0.4, skinMat);
+        const armR  = createLimb(0.22, 0.8, 0.22, x + 0.55, y + 0.05, z, 0.4, skinMat);
+        const legL  = createLimb(0.26, 0.9, 0.26, x - 0.21, y - 0.95, z, 0.6, pantsMat);
+        const legR  = createLimb(0.26, 0.9, 0.26, x + 0.21, y - 0.95, z, 0.6, pantsMat);
+
+        // Sambungkan dengan sendi virtual (PointToPointConstraint)
+        function connectJoint(bodyA, pivotA, bodyB, pivotB) {
+          const joint = new CANNON.PointToPointConstraint(
+            bodyA, new CANNON.Vec3(...pivotA),
+            bodyB, new CANNON.Vec3(...pivotB)
+          );
+          world.addConstraint(joint);
+        }
+
+        connectJoint(torso, [0, 0.5, 0], head, [0, -0.32, 0]);       // Leher
+        connectJoint(torso, [-0.45, 0.38, 0], armL, [0, 0.38, 0]);  // Bahu Kiri
+        connectJoint(torso, [0.45, 0.38, 0], armR, [0, 0.38, 0]);   // Bahu Kanan
+        connectJoint(torso, [-0.21, -0.48, 0], legL, [0, 0.45, 0]); // Pinggul Kiri
+        connectJoint(torso, [0.21, -0.48, 0], legR, [0, 0.45, 0]);  // Pinggul Kanan
+      }
+
+      // Isi awal: 12 benda acak + 1 Manusia Kaku + 1 Manusia Ragdoll
+      for (let i = 0; i < 12; i++) {
+        spawnRandomShape((Math.random() - 0.5) * 6, 3 + i * 0.7, (Math.random() - 0.5) * 6);
+      }
+      spawnRigidHuman(-1.5, 6, 0);
+      spawnRagdollHuman(1.5, 7, 0);
+
+      // Tombol Interaksi
+      document.getElementById('btnShake').addEventListener('click', () => {
+        objectsToUpdate.forEach(({ body }) => {
+          body.applyImpulse(
+            new CANNON.Vec3((Math.random() - 0.5) * 20, 8 + Math.random() * 10, (Math.random() - 0.5) * 20),
+            new CANNON.Vec3(0, 0, 0)
+          );
+          body.angularVelocity.set(
+            (Math.random() - 0.5) * 12,
+            (Math.random() - 0.5) * 12,
+            (Math.random() - 0.5) * 12
+          );
+        });
+      });
+
+      document.getElementById('btnAdd').addEventListener('click', () => {
+        spawnRandomShape((Math.random() - 0.5) * 5, 8.5, (Math.random() - 0.5) * 5);
+      });
+
+      document.getElementById('btnHuman').addEventListener('click', () => {
+        spawnRigidHuman((Math.random() - 0.5) * 4, 8, (Math.random() - 0.5) * 4);
+      });
+
+      document.getElementById('btnRagdoll').addEventListener('click', () => {
+        spawnRagdollHuman((Math.random() - 0.5) * 4, 8, (Math.random() - 0.5) * 4);
+      });
+
+      const clock = new THREE.Clock();
+      function animate() {
+        requestAnimationFrame(animate);
+        const deltaTime = Math.min(clock.getDelta(), 0.1);
+        world.step(1 / 120, deltaTime, 10);
+
+        for (const obj of objectsToUpdate) {
+          obj.mesh.position.copy(obj.body.position);
+          obj.mesh.quaternion.copy(obj.body.quaternion);
+        }
+
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
