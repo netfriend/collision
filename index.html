@@ -330,10 +330,171 @@
         spawnRagdollHuman((Math.random() - 0.5) * 4, 8, (Math.random() - 0.5) * 4);
       });
 
+      // 4. UNIQUE WALKER (select, then click the floor to walk)
+      function createWalker(x, z) {
+        const group = new THREE.Group();
+        const material = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.45, ...extra });
+        const skin = material(0xf2c29b);
+        const robe = material(0x7c3aed);
+        const gold = material(0xffc400, { metalness: 0.6, roughness: 0.3, emissive: 0x3a2a00 });
+        const dark = material(0x1f1147);
+
+        function addMesh(parent, geometry, mat, px, py, pz) {
+          const mesh = new THREE.Mesh(geometry, mat);
+          mesh.position.set(px, py, pz);
+          mesh.castShadow = true;
+          parent.add(mesh);
+          return mesh;
+        }
+
+        // Origin is at the feet, front faces +Z
+        addMesh(group, new THREE.CylinderGeometry(0.24, 0.42, 0.8, 20), robe, 0, 1.08, 0);
+        addMesh(group, new THREE.CylinderGeometry(0.31, 0.31, 0.1, 20), gold, 0, 0.98, 0);
+        addMesh(group, new THREE.SphereGeometry(0.28, 24, 24), skin, 0, 1.76, 0);
+        addMesh(group, new THREE.SphereGeometry(0.04, 10, 10), dark, -0.1, 1.8, 0.26);
+        addMesh(group, new THREE.SphereGeometry(0.04, 10, 10), dark, 0.1, 1.8, 0.26);
+        addMesh(group, new THREE.CylinderGeometry(0.22, 0.2, 0.14, 20), gold, 0, 2.05, 0);
+        for (let i = 0; i < 5; i++) {
+          const a = i * Math.PI * 2 / 5;
+          addMesh(group, new THREE.ConeGeometry(0.055, 0.18, 8), gold, Math.sin(a) * 0.17, 2.2, Math.cos(a) * 0.17);
+        }
+
+        function addLimb(px, py, width, length, mat) {
+          const pivot = new THREE.Group();
+          pivot.position.set(px, py, 0);
+          addMesh(pivot, new THREE.BoxGeometry(width, length, width), mat, 0, -length / 2, 0);
+          group.add(pivot);
+          return pivot;
+        }
+        const armL = addLimb(-0.4, 1.42, 0.15, 0.68, robe);
+        const armR = addLimb(0.4, 1.42, 0.15, 0.68, robe);
+        const legL = addLimb(-0.16, 0.75, 0.2, 0.75, dark);
+        const legR = addLimb(0.16, 0.75, 0.2, 0.75, dark);
+
+        function createRing(inner, outer, color) {
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(inner, outer, 40),
+            new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.visible = false;
+          scene.add(ring);
+          return ring;
+        }
+        const selectionRing = createRing(0.55, 0.68, 0xffc400);
+        const targetMarker = createRing(0.18, 0.3, 0x4ecca3);
+        scene.add(group);
+
+        // Kinematic body: pushes other objects but is never knocked over
+        const centerY = 0.9;
+        const body = new CANNON.Body({ mass: 0, material: defaultMat });
+        body.type = CANNON.Body.KINEMATIC;
+        body.addShape(new CANNON.Sphere(0.34), new CANNON.Vec3(0, 0.34 - centerY, 0));
+        body.addShape(new CANNON.Sphere(0.36), new CANNON.Vec3(0, 1.1 - centerY, 0));
+        body.addShape(new CANNON.Sphere(0.28), new CANNON.Vec3(0, 1.76 - centerY, 0));
+        body.position.set(x, centerY, z);
+        world.addBody(body);
+
+        let target = null;
+        let selected = false;
+        let phase = 0;
+        const limit = boxSize / 2 - 0.75;
+        const clamp = (v) => Math.max(-limit, Math.min(limit, v));
+
+        return {
+          group,
+          get selected() { return selected; },
+          select(value) {
+            selected = value;
+            selectionRing.visible = value;
+          },
+          walkTo(px, pz) {
+            target = { x: clamp(px), z: clamp(pz) };
+            targetMarker.position.set(target.x, 0.02, target.z);
+            targetMarker.visible = true;
+          },
+          update(dt) {
+            let speed = 0;
+            if (target) {
+              const dx = target.x - body.position.x;
+              const dz = target.z - body.position.z;
+              const distance = Math.hypot(dx, dz);
+              if (distance < 0.05) {
+                target = null;
+                targetMarker.visible = false;
+              } else {
+                speed = Math.min(2.6, distance * 8);
+                body.velocity.set(dx / distance * speed, 0, dz / distance * speed);
+                const turn = Math.atan2(dx, dz) - group.rotation.y;
+                group.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 12);
+              }
+            }
+            if (!target) body.velocity.set(0, 0, 0);
+
+            phase += speed * dt * 3.6;
+            const swing = speed > 0 ? Math.sin(phase) * 0.7 * Math.min(1, speed / 1.5) : 0;
+            legL.rotation.x = swing;
+            legR.rotation.x = -swing;
+            armL.rotation.x = -swing;
+            armR.rotation.x = swing;
+
+            group.position.set(body.position.x, 0, body.position.z);
+            selectionRing.position.set(body.position.x, 0.015, body.position.z);
+          }
+        };
+      }
+
+      const walker = createWalker(0, 3.6);
+
+      // Click = select / move; dragging still rotates the camera
+      const raycaster = new THREE.Raycaster();
+      const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const infoBox = document.getElementById('info');
+      const idleHint = 'Klik manusia bermahkota untuk memilih • Geser untuk memutar kamera • Scroll untuk zoom';
+      const selectedHint = 'Terpilih! Klik lantai kotak untuk berjalan • Klik dia lagi (atau Esc) untuk batal';
+      infoBox.innerText = idleHint;
+
+      function setSelected(value) {
+        walker.select(value);
+        infoBox.innerText = value ? selectedHint : idleHint;
+      }
+
+      let pressStart = null;
+      renderer.domElement.addEventListener('pointerdown', (event) => {
+        pressStart = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+      });
+      renderer.domElement.addEventListener('pointerup', (event) => {
+        if (!pressStart) return;
+        const moved = Math.hypot(event.clientX - pressStart.x, event.clientY - pressStart.y);
+        pressStart = null;
+        if (moved > 5) return;
+
+        const rect = renderer.domElement.getBoundingClientRect();
+        raycaster.setFromCamera({
+          x: ((event.clientX - rect.left) / rect.width) * 2 - 1,
+          y: -((event.clientY - rect.top) / rect.height) * 2 + 1
+        }, camera);
+
+        if (raycaster.intersectObject(walker.group, true).length) {
+          setSelected(!walker.selected);
+          return;
+        }
+        if (!walker.selected) return;
+
+        const point = raycaster.ray.intersectPlane(floorPlane, new THREE.Vector3());
+        if (point && Math.abs(point.x) <= boxSize / 2 && Math.abs(point.z) <= boxSize / 2) {
+          walker.walkTo(point.x, point.z);
+        }
+      });
+      window.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') setSelected(false);
+      });
+
       const clock = new THREE.Clock();
       function animate() {
         requestAnimationFrame(animate);
         const deltaTime = Math.min(clock.getDelta(), 0.1);
+        walker.update(deltaTime);
         world.step(1 / 120, deltaTime, 10);
 
         for (const obj of objectsToUpdate) {
